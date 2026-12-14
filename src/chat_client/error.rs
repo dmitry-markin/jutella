@@ -66,3 +66,16 @@ pub enum Error {
     #[error("Body serialization error: {0}. This is a bug.")]
     BodySerializationError(serde_json::Error),
 }
+
+impl Error {
+    /// Raw response body, if the error is caused by a response that could not be deserialized.
+    ///
+    /// The body is not included in the error's `Display`. It may contain the conversation
+    /// content, so take care when logging it in multi-user setups.
+    pub fn invalid_response_body(&self) -> Option<&[u8]> {
+        match self {
+            Self::OpenAiClient(OpenAiClientError::InvalidResponse { body, .. }) => Some(body),
+            _ => None,
+        }
+    }
+}

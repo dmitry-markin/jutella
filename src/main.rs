@@ -148,7 +148,12 @@ impl Chat {
             .client
             .request_completion(request)
             .await
-            .inspect_err(|e| print_error(e))
+            .inspect_err(|e| {
+                print_error(e);
+                if let Some(body) = e.invalid_response_body() {
+                    print_response_body(body);
+                }
+            })
         {
             self.show_reasoning
                 .then(|| completion.reasoning.map(|r| print_reasoning(&r)));
@@ -316,6 +321,14 @@ fn print_token_usage(usage: TokenUsage) {
 
 fn print_error(e: impl ToString) {
     eprintln!("{} {}", "Error:".yellow(), e.to_string().yellow());
+}
+
+fn print_response_body(body: &[u8]) {
+    eprintln!(
+        "{} {}",
+        "Response body:".yellow(),
+        String::from_utf8_lossy(body)
+    );
 }
 
 fn copy_to_clipboard(string: String) -> anyhow::Result<()> {

@@ -116,8 +116,11 @@ impl OpenAiClient {
         if response.status().is_success() {
             let body = response.bytes().await?;
 
-            deserialize_completions(&body)
-                .map_err(|(path, error)| Error::InvalidResponse { path, error })
+            deserialize_completions(&body).map_err(|(path, error)| Error::InvalidResponse {
+                path,
+                error,
+                body,
+            })
         } else {
             let status = response.status();
             let body = response
@@ -201,6 +204,9 @@ pub enum Error {
         path: String,
         /// Deserialization error.
         error: serde_json::Error,
+        /// Raw response body. Not included in `Display`, as it can be large and contain the
+        /// conversation content.
+        body: bytes::Bytes,
     },
 
     /// API (HTTP) error.
@@ -292,7 +298,11 @@ mod tests {
     fn error_message() {
         let body = VALID.replace(r#","total_tokens":5"#, "");
         let (path, error) = deserialize_completions(body.as_bytes()).unwrap_err();
-        let error = Error::InvalidResponse { path, error };
+        let error = Error::InvalidResponse {
+            path,
+            error,
+            body: bytes::Bytes::from(body),
+        };
 
         assert_eq!(
             error.to_string(),
