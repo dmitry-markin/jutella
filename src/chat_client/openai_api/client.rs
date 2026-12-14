@@ -114,7 +114,10 @@ impl OpenAiClient {
         let response = self.build_request(body).send().await?;
 
         if response.status().is_success() {
-            Ok(response.json().await?)
+            let body = response.bytes().await?;
+
+            deserialize_completions(&body)
+                .map_err(|(path, error)| Error::InvalidResponse { path, error })
         } else {
             let status = response.status();
             let body = response
@@ -159,6 +162,19 @@ impl OpenAiClient {
     }
 }
 
+/// Deserialize a chat completions response body, returning the JSON path to the failing value
+/// on error.
+fn deserialize_completions(body: &[u8]) -> Result<ChatCompletions, (String, serde_json::Error)> {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+
+    let completions = serde_path_to_error::deserialize(&mut deserializer)
+        .map_err(|e| (e.path().to_string(), e.into_inner()))?;
+    // Reject trailing data, like `serde_json::from_slice` does.
+    deserializer.end().map_err(|e| (String::from("."), e))?;
+
+    Ok(completions)
+}
+
 fn build_url(base_url: String, api_version: Option<String>) -> String {
     if let Some(version) = api_version {
         format!("{base_url}{CHAT_COMPLETIONS_ENDPOINT}?api-version={version}")
@@ -177,6 +193,15 @@ pub enum Error {
     /// Reqwest error.
     #[error("Request error: {0}")]
     Request(reqwest::Error),
+
+    /// Response body could not be deserialized.
+    #[error("Invalid response at `{path}`: {error}")]
+    InvalidResponse {
+        /// JSON path to the failing value, like `choices[0].message`.
+        path: String,
+        /// Deserialization error.
+        error: serde_json::Error,
+    },
 
     /// API (HTTP) error.
     #[error("{0}")]
@@ -221,4 +246,57 @@ pub struct ErrorBody {
 pub struct OpenAiError {
     /// Field `message` of `error` JSON object.
     message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = r#"{"id":"gen-1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+
+    #[test]
+    fn valid_body() {
+        assert!(deserialize_completions(VALID.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn missing_nested_field() {
+        let body = VALID.replace(r#""finish_reason":"stop","#, "");
+        let (path, error) = deserialize_completions(body.as_bytes()).unwrap_err();
+
+        assert_eq!(path, "choices[0]");
+        assert!(error
+            .to_string()
+            .starts_with("missing field `finish_reason`"));
+    }
+
+    #[test]
+    fn invalid_type() {
+        let body = VALID.replace(r#""created":1"#, r#""created":"1""#);
+        let (path, error) = deserialize_completions(body.as_bytes()).unwrap_err();
+
+        assert_eq!(path, "created");
+        assert!(error.to_string().starts_with("invalid type: string \"1\""));
+    }
+
+    #[test]
+    fn trailing_data() {
+        let body = format!("{VALID} x");
+        let (path, error) = deserialize_completions(body.as_bytes()).unwrap_err();
+
+        assert_eq!(path, ".");
+        assert!(error.to_string().starts_with("trailing characters"));
+    }
+
+    #[test]
+    fn error_message() {
+        let body = VALID.replace(r#","total_tokens":5"#, "");
+        let (path, error) = deserialize_completions(body.as_bytes()).unwrap_err();
+        let error = Error::InvalidResponse { path, error };
+
+        assert_eq!(
+            error.to_string(),
+            "Invalid response at `usage`: missing field `total_tokens` at line 1 column 207"
+        );
+    }
 }
